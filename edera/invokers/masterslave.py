@@ -56,61 +56,6 @@ class MasterSlaveInvoker(Factory[Invoker]):
         self.actions = actions
         self.interruption_timeout = interruption_timeout
 
-    @routine
-    def invoke(self):
-        """
-        Raises:
-            ExcusableMasterSlaveInvocationError if some of the slaves stopped (and no one failed)
-            MasterSlaveInvocationError if some of the slaves failed
-
-        See also:
-            $ExcusableMasterSlaveInvocationError
-            $MasterSlaveInvocationError
-        """
-
-        def check_interruption_flag():
-            if interruption_flag.raised:
-                raise SystemExit("interrupted by the master")
-
-        interruption_flag = self.cargo[1]()
-        slaves = [
-            self.cargo[0](name, deferrable(action)[check_interruption_flag])
-            for name, action in six.iteritems(self.actions)
-        ]
-        logging.getLogger(__name__).debug("Starting slaves")
-        for slave in slaves:
-            slave.start()
-        running = True
-        killing = False
-        interruption_time = None
-        interrupting_exception = None
-        while running and not killing:
-            if interruption_time is None:
-                try:
-                    yield
-                except BaseException:
-                    logging.getLogger(__name__).debug("Interrupted")
-                    interruption_flag.up()
-                    interruption_time = datetime.datetime.utcnow()
-                    interrupting_exception = CurrentException()
-            for slave in slaves:
-                slave.join(self._SINGLE_JOIN_ATTEMPT_TIMEOUT / len(slaves))
-            running = any(slave.alive for slave in slaves)
-            if interruption_time is not None:
-                killing = datetime.datetime.utcnow() - interruption_time > self.interruption_timeout
-        if killing:
-            logging.getLogger(__name__).debug("Killing slaves")
-            for slave in slaves:
-                slave.kill()
-        if interrupting_exception is not None:
-            interrupting_exception.reraise()
-        failed_slaves = [slave for slave in slaves if slave.failed]
-        if failed_slaves:
-            raise MasterSlaveInvocationError(failed_slaves)
-        stopped_slaves = [slave for slave in slaves if slave.stopped]
-        if stopped_slaves:
-            raise ExcusableMasterSlaveInvocationError(stopped_slaves)
-
     @classmethod
     def replicate(
             cls, action, count, prefix="W-", interruption_timeout=datetime.timedelta(minutes=1)):
